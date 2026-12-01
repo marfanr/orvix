@@ -106,10 +106,6 @@ impl RoomSfu {
                 }
             }
         }
-        if attached_any {
-            renegotiate(peer).await;
-            println!("renegotiate existing tracks for {sub_id}");
-        }
     }
 
     async fn send_track_state(&self, sub_id: Uuid, track: &PublishedTrack) {
@@ -185,27 +181,12 @@ impl RoomSfu {
             }
         };
 
-        let is_new_layer = !track.simulcast_layers.iter().any(|l| l.key() == &rid);
         track.add_layer(rid, ssrc);
 
         if self.recording.load(Ordering::Relaxed) {
             let _ = crate::sfu::record::start_track_recording(self.id, &track).await;
         }
 
-        if is_new_layer {
-            let subs: Vec<(Uuid, Arc<RoomPeer>)> = self
-                .peers
-                .iter()
-                .filter(|p| p.key() != &publisher)
-                .map(|p| (*p.key(), p.value().clone()))
-                .collect();
-
-            for (id, peer) in subs {
-                if self.attach(&track, id, &peer).await {
-                    renegotiate(&peer).await;
-                }
-            }
-        }
         track
     }
 
@@ -360,17 +341,6 @@ impl RoomSfu {
 
         failed
     }
-}
-
-/// # renegotiate
-///
-/// renegotiation publisher to client
-///
-/// kept as a hook: the peer driver itself renegotiates whenever tracks are
-/// attached/detached (`OnNegotiationNeededEvent` -> offer -> answer), so the
-/// room layer no longer drives offers directly.
-pub async fn renegotiate(peer: &RoomPeer) {
-    let _ = peer;
 }
 
 impl From<&models::room::Room> for RoomSfu {

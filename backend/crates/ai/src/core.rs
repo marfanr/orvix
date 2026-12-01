@@ -8,16 +8,15 @@ use graph_flow::{FlowRunner, GraphBuilder, InMemorySessionStorage, Session, Sess
 use rig_core::providers::openai::OpenAIConfig;
 use uuid::Uuid;
 
-use crate::{
-    AiError,
-    tasks::{generate::GenerateTask, room_context::RoomContext},
-};
+use crate::{AiError, tasks::generate::GenerateTask};
 
 pub struct LangCore {
     storage: Arc<InMemorySessionStorage>,
     runner: FlowRunner,
     room_id: Uuid,
 }
+
+pub struct RoomContext {}
 
 impl LangCore {
     pub async fn new(room_id: Uuid) -> Result<Self, AiError> {
@@ -38,14 +37,9 @@ impl LangCore {
         });
         let generate_id = generate.id();
 
-        let room_ctx = Arc::new(RoomContext);
-        let room_ctx_id = room_ctx.id();
-
         let graph = Arc::new(
             GraphBuilder::new("ai_core")
-                .add_task(room_ctx.clone())
                 .add_task(generate.clone())
-                .add_edge(room_ctx_id, generate_id)
                 .build()?,
         );
 
