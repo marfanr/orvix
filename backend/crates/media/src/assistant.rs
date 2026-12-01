@@ -4,24 +4,17 @@
 
 use std::{
     error::Error,
-    io::Cursor,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
-use ai::{core::LangCore, onnx::Results, tts::speak};
+use ai::{core::LangCore, onnx::Results};
 use arc_swap::ArcSwapOption;
-use bytes::Bytes;
-use oxideav_core::RuntimeContext;
-use oxideav_mkv::demux::TrackAudio;
-use rtc::{
-    rtp::codec::vp9::Vp9Payloader,
-    rtp::packetizer::Payloader,
-    rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind},
-};
+use axum::extract::ws::Message;
+use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
 use tokio::{
     sync::mpsc,
     time::{Instant, MissedTickBehavior, interval, timeout, timeout_at},
@@ -41,6 +34,8 @@ pub struct Assistant {
     running: Arc<AtomicBool>,
     lang: Arc<LangCore>,
     audio_track: ArcSwapOption<PublishedTrack>,
+    conn_id: ArcSwapOption<Uuid>,
+    last_mentioned: ArcSwapOption<Instant>,
 }
 
 #[derive(Default)]
@@ -51,15 +46,17 @@ struct SpeakState {
 }
 
 impl Assistant {
-    pub fn new(room: Arc<RoomSfu>) -> Results<Arc<Self>> {
+    pub async fn new(room: Arc<RoomSfu>) -> Results<Arc<Self>> {
         let (in_tx, in_rx) = mpsc::channel::<String>(1024);
-        let lang = Arc::new(LangCore::new()?);
+        let lang = Arc::new(LangCore::new(room.id).await?);
         let instance = Arc::new(Self {
             in_tx,
             room,
             running: Arc::new(AtomicBool::new(false)),
             lang,
             audio_track: ArcSwapOption::empty(),
+            conn_id: ArcSwapOption::empty(),
+            last_mentioned: ArcSwapOption::empty(),
         });
 
         instance.spawn(in_rx);
@@ -116,6 +113,21 @@ impl Assistant {
                     continue;
                 }
 
+                // TODO: only call llm is AI name mentioned
+                if Self::is_ai_mentioned(input.to_string()) {
+                    instance
+                        .last_mentioned
+                        .store(Some(Arc::new(Instant::now())));
+                }
+
+                if instance
+                    .last_mentioned
+                    .load_full()
+                    .is_none_or(|last_mentioned| last_mentioned.elapsed().as_secs() > 3)
+                {
+                    continue;
+                }
+
                 match timeout(LLM_TIMEOUT, instance.lang.call(input)).await {
                     Ok(Ok(res)) => {
                         info!("res: {res}");
@@ -132,16 +144,21 @@ impl Assistant {
         });
     }
 
+    fn is_ai_mentioned(input: String) -> bool {
+        input.to_lowercase().contains(&ai::AI_NAME.to_lowercase())
+    }
+
     async fn join(&self, room: &Arc<RoomSfu>) -> Result<(), Box<dyn Error + Send + Sync>> {
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let conn_id = Uuid::now_v7();
+        self.conn_id.store(Some(Arc::new(conn_id)));
 
         let dummy_peer = Arc::new(PeerCommandInstance { tx });
 
         let peer = RoomPeer::new(
             None,
             conn_id,
-            Arc::from("AI"),
+            Arc::from(format!("{} (Ai)", ai::AI_NAME)),
             dummy_peer,
             None,
             Arc::clone(room),
@@ -184,221 +201,33 @@ impl Assistant {
             .await;
 
         // room.set_track_active(&audio_track, false).await;
-
         self.audio_track.store(Some(audio_track));
-
-        // let video_codec = RTCRtpCodec {
-        //     mime_type: "video/VP9".to_owned(),
-        //     clock_rate: 90_000,
-        //     ..Default::default()
-        // };
-        // let video_track = room
-        //     .publish_track(
-        //         conn_id,
-        //         RtpCodecKind::Video,
-        //         video_codec,
-        //         "q".to_owned(),
-        //         0,
-        //         format!("ai-v-{conn_id}"),
-        //     )
-        //     .await;
-
-        // room.set_track_active(track, active);
-
-        // let track = Arc::clone(&video_track);
-        // let room_ = Arc::clone(room);
-        // let handle = tokio::runtime::Handle::current();
-
-        // tokio::task::spawn_blocking(move || {
-        //     if let Err(e) = handle.block_on(Self::load_media(track, room_)) {
-        //         warn!("load_media: {e}");
-        //     }
-        // });
 
         Ok(())
     }
 
+    pub async fn disconnect(&self) {
+        let Some(conn_id_arc) = self.conn_id.load_full() else {
+            return;
+        };
+
+        let conn_id: &Uuid = &conn_id_arc;
+
+        self.room.drop_peer(*conn_id).await;
+
+        self.room.broadcast(
+            *conn_id,
+            Message::text(
+                sonic_rs::json !({
+                "type": "disconnect", "conn_id": conn_id, "username": format!("{} (Ai)", ai::AI_NAME),
+                })
+                .to_string(),
+            ),
+        );
+    }
+
     pub async fn forward(&self, msg: String) {
         _ = self.in_tx.send(msg).await;
-    }
-
-    fn find_start_keyframe(
-        ctx: &RuntimeContext,
-        media_bytes: &Arc<[u8]>,
-        start_ms: u64,
-    ) -> Result<u64, Box<dyn Error + Send + Sync>> {
-        let mut input: Box<dyn oxideav_core::ReadSeek> =
-            Box::new(Cursor::new(Arc::clone(media_bytes)));
-        let format = ctx.containers.probe_input(input.as_mut(), Some("webm"))?;
-        let mut demuxer = ctx.containers.open_demuxer(&format, input, &ctx.codecs)?;
-
-        let codecs: Vec<String> = demuxer
-            .streams()
-            .iter()
-            .map(|s| s.params.codec_id.as_str().to_owned())
-            .collect();
-
-        let mut best: Option<u64> = None;
-
-        loop {
-            let pkt = match demuxer.next_packet() {
-                Ok(p) => p,
-                Err(oxideav_core::Error::Eof) => break,
-                Err(e) => return Err(e.into()),
-            };
-
-            if pkt.flags.header || pkt.flags.discard {
-                continue;
-            }
-            if codecs[pkt.stream_index as usize] != "vp9" {
-                continue;
-            }
-
-            let pts_ms = pkt.pts.unwrap_or(0).max(0) as u64;
-            if pts_ms > start_ms {
-                break;
-            }
-            if pkt.flags.keyframe {
-                best = Some(pts_ms);
-            }
-        }
-
-        // Kalau tidak ada keyframe <= start, biarkan wait_key yang cari keyframe berikutnya.
-        Ok(best.unwrap_or(start_ms))
-    }
-
-    async fn load_media(
-        track: Arc<PublishedTrack>,
-        room: Arc<RoomSfu>,
-    ) -> Result<(), Box<dyn Error + Send + Sync>> {
-        const MTU: usize = 1200;
-
-        let media_path = common::utils::project_root().join("media/char.webm");
-
-        let mut ctx = RuntimeContext::new();
-        oxideav_mkv::register(&mut ctx);
-
-        let mut payloader = Vp9Payloader::default();
-        let start = Instant::now();
-        let mut seq = 0u16;
-        let mut base_ms = 0u64;
-
-        let media_bytes: Arc<[u8]> = std::fs::read(&media_path)?.into();
-
-        let loop_start = Arc::new(AtomicU64::new(0));
-        let loop_end = Arc::new(AtomicU64::new(5000));
-
-        loop {
-            let start_ms = loop_start.load(Ordering::Relaxed);
-            let end_ms = loop_end.load(Ordering::Relaxed);
-
-            let eff_start_ms = Self::find_start_keyframe(&ctx, &media_bytes, start_ms)?;
-
-            let mut input: Box<dyn oxideav_core::ReadSeek> =
-                Box::new(Cursor::new(Arc::clone(&media_bytes)));
-            let format = ctx.containers.probe_input(input.as_mut(), Some("webm"))?;
-            let mut demuxer = ctx.containers.open_demuxer(&format, input, &ctx.codecs)?;
-
-            let codecs: Vec<String> = demuxer
-                .streams()
-                .iter()
-                .map(|s| s.params.codec_id.as_str().to_owned())
-                .collect();
-
-            let mut wait_key = true;
-            let mut first_pts: Option<u64> = None;
-            let mut pass_end_ms = 0u64;
-            let mut range_changed = false;
-
-            loop {
-                if loop_start.load(Ordering::Relaxed) != start_ms
-                    || loop_end.load(Ordering::Relaxed) != end_ms
-                {
-                    range_changed = true;
-                    break;
-                }
-
-                let pkt = match demuxer.next_packet() {
-                    Ok(p) => p,
-                    Err(oxideav_core::Error::Eof) => break,
-                    Err(e) => return Err(e.into()),
-                };
-
-                room.set_track_active(&track, true).await;
-
-                if pkt.flags.header || pkt.flags.discard {
-                    continue;
-                }
-
-                if codecs[pkt.stream_index as usize] != "vp9" {
-                    continue;
-                }
-
-                let pts_ms = pkt.pts.unwrap_or(0).max(0) as u64;
-                let dur_ms = pkt.duration.unwrap_or(33).max(0) as u64;
-
-                // sebelum keyframe start: skip
-                if pts_ms < eff_start_ms {
-                    continue;
-                }
-                // lewat end: selesai pass
-                if pts_ms >= end_ms {
-                    break;
-                }
-
-                // mulai dari keyframe pertama di/setelah start efektif
-                if wait_key {
-                    if !pkt.flags.keyframe {
-                        continue;
-                    }
-                    wait_key = false;
-                }
-
-                let first = *first_pts.get_or_insert(pts_ms);
-                let rel_ms = pts_ms - first;
-                pass_end_ms = pass_end_ms.max(rel_ms + dur_ms);
-
-                let t_ms = base_ms + rel_ms;
-
-                let due = start + Duration::from_millis(t_ms);
-                let now = Instant::now();
-                if due > now {
-                    std::thread::sleep(due - now);
-                }
-
-                let ts = (t_ms * 90) as u32; // 90 kHz, wrap u32 itu normal
-                let frags = payloader.payload(MTU, &Bytes::from(pkt.data))?;
-                let last = frags.len().saturating_sub(1);
-
-                for (i, payload) in frags.into_iter().enumerate() {
-                    let out = rtc::rtp::Packet {
-                        header: rtc::rtp::header::Header {
-                            version: 2,
-                            sequence_number: seq,
-                            timestamp: ts,
-                            marker: i == last,
-                            ..Default::default()
-                        },
-                        payload,
-                    };
-
-                    for o in track.outputs.load_full().iter() {
-                        let _ = o.tx.try_send(out.clone());
-                    }
-
-                    seq = seq.wrapping_add(1);
-                }
-            }
-
-            if pass_end_ms == 0 {
-                if range_changed {
-                    continue;
-                }
-                return Err("no VP9 frames in range".into());
-            }
-
-            base_ms += pass_end_ms;
-        }
     }
 }
 

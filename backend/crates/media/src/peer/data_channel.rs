@@ -20,9 +20,10 @@ pub enum ControlMessage {
     Record,
     CodecChanged { codec: String, mime: String },
     InviteAi,
+    StopAi,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone, Default)]
 pub struct DataMessage {
     pub target: String,
     pub msg: String,
@@ -115,9 +116,10 @@ impl PeerDriver {
                 }
             }
             Ok(ControlMessage::InviteAi) => {
+                // TODO!: only room admin can invite and stop AI into the room
                 if self.room.assistant.load().is_none() {
                     info!("invite ai on data chanel");
-                    let new_assistant = Assistant::new(self.room.clone()).ok();
+                    let new_assistant = Assistant::new(self.room.clone()).await.ok();
                     let prev = self
                         .room
                         .assistant
@@ -127,6 +129,14 @@ impl PeerDriver {
                         info!("successed inviting AI into room");
                     }
                 }
+            }
+            Ok(ControlMessage::StopAi) => {
+                let Some(ass) = self.room.assistant.load_full() else {
+                    return;
+                };
+                ass.disconnect().await;
+
+                self.room.assistant.swap(None);
             }
             Err(e) => {
                 debug!("conn {conn_id}: control parse err: {e}");
@@ -205,7 +215,13 @@ impl PeerDriver {
             }
         };
 
-        println!("msg : {}", str::from_utf8(&msg.data).unwrap());
+        // TODO: save message to room (limited to 50 messages)
+        self.room.latest_messages.rcu(|f| {
+            let mut next = f.as_deref().map(|v| v.clone()).unwrap_or_default();
+            next.push(json.clone());
+            Some(Arc::new(next))
+        });
+
         let username = self
             .room
             .peers

@@ -6,11 +6,9 @@ import {
   CheckIcon,
   CopyIcon,
   DoorOpenIcon,
-  HistoryIcon,
   LogInIcon,
   LogOutIcon,
   PlusIcon,
-  RotateCcwIcon,
   UserIcon,
   VideoIcon,
 } from 'lucide-vue-next'
@@ -19,7 +17,6 @@ import { useRouter } from 'vue-router'
 import HeaderBrand from '@/components/HeaderBrand.vue'
 import NewMeetingPopup from '@/components/home/NewMeetingPopup.vue'
 import { api } from '@/lib/axios'
-import { listRecentMeetings, removeRecentMeeting, type RecentMeeting } from '@/lib/recentMeetings'
 import {
   listScheduledMeetings,
   removeScheduledMeeting,
@@ -28,6 +25,7 @@ import {
 import { userIdFromToken } from '@/lib/token'
 import { useAuthStore } from '@/stores/auth'
 import type { NewMeetingMode } from '@/types/video-call'
+import RecentMeetings from '@/components/home/RecentMeetings.vue'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -72,49 +70,32 @@ const loadUpcoming = () => {
   upcoming.value = listScheduledMeetings(userId.value)
 }
 
-const sampleMeetings = computed<ScheduledMeeting[]>(() => {
-  const base = new Date()
-  const at = (addDays: number, hour: number) => {
-    const date = new Date(base)
-    date.setDate(date.getDate() + addDays)
-    date.setHours(hour, 0, 0, 0)
-    return date.toISOString()
-  }
+// const sampleMeetings = computed<ScheduledMeeting[]>(() => {
+//   const base = new Date()
+//   const at = (addDays: number, hour: number) => {
+//     const date = new Date(base)
+//     date.setDate(date.getDate() + addDays)
+//     date.setHours(hour, 0, 0, 0)
+//     return date.toISOString()
+//   }
 
-  return [
-    {
-      id: 'sample-standup',
-      alias: 'sample-daily-standup',
-      title: 'Daily standup',
-      startAt: at(0, base.getHours() + 1),
-      durationMin: 30,
-      timezone: 'Local time',
-      sample: true,
-    },
-    {
-      id: 'sample-design',
-      alias: 'sample-design-review',
-      title: 'Design review',
-      startAt: at(1, 10),
-      durationMin: 45,
-      timezone: 'Local time',
-      sample: true,
-    },
-    {
-      id: 'sample-sync',
-      alias: 'sample-weekly-sync',
-      title: 'Weekly sync',
-      startAt: at(2, 14),
-      durationMin: 60,
-      timezone: 'Local time',
-      sample: true,
-    },
-  ]
-})
+//   return [
+//     {
+//       id: 'sample-standup',
+//       alias: 'sample-daily-standup',
+//       title: 'Daily standup',
+//       startAt: at(0, base.getHours() + 1),
+//       durationMin: 30,
+//       timezone: 'Local time',
+//       sample: true,
+//     },
 
-const shownMeetings = computed(() =>
-  upcoming.value.length ? upcoming.value : sampleMeetings.value,
-)
+//   ]
+// })
+
+// const shownMeetings = computed(() =>
+//   upcoming.value.length ? upcoming.value : sampleMeetings.value,
+// )
 const usingSamples = computed(() => upcoming.value.length === 0)
 
 const joinScheduled = async (meeting: ScheduledMeeting) => {
@@ -145,81 +126,6 @@ const removeScheduled = (meeting: ScheduledMeeting) => {
   loadUpcoming()
 }
 
-const recent = ref<RecentMeeting[]>([])
-const recentError = ref('')
-const loadRecent = () => {
-  recent.value = listRecentMeetings(userId.value)
-}
-
-const sampleRecent = computed<RecentMeeting[]>(() => {
-  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
-  return [
-    {
-      alias: 'sample-sprint-planning',
-      title: 'Sprint planning',
-      lastOpenedAt: ago(90),
-      sample: true,
-    },
-    {
-      alias: 'sample-marketing-sync',
-      title: 'Marketing sync',
-      lastOpenedAt: ago(60 * 26),
-      sample: true,
-    },
-    {
-      alias: 'sample-retro',
-      title: 'Retro',
-      lastOpenedAt: ago(60 * 24 * 4),
-      sample: true,
-    },
-  ]
-})
-
-const shownRecent = computed(() => (recent.value.length ? recent.value : sampleRecent.value))
-const usingRecentSamples = computed(() => recent.value.length === 0)
-
-const rejoinRecent = async (meeting: RecentMeeting) => {
-  recentError.value = ''
-
-  if (meeting.sample) {
-    try {
-      await api.post('/room', {
-        title: meeting.title,
-        alias: meeting.alias,
-        owner_id: userId.value,
-        options: JSON.stringify({ waiting_room: false }),
-      })
-    } catch (err) {
-      const status = (err as { response?: { status?: number } }).response?.status
-      if (status !== 409) {
-        recentError.value = 'Could not open this meeting. Check your connection and try again.'
-        return
-      }
-    }
-  }
-
-  await router.push({ name: 'video-call', params: { id: meeting.alias } })
-}
-
-const removeRecent = (meeting: RecentMeeting) => {
-  removeRecentMeeting(userId.value, meeting.alias)
-  loadRecent()
-}
-
-const relativeTime = (iso: string) => {
-  const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000)
-  if (minutes < 1) return 'Just now'
-  if (minutes < 60) return `${minutes} min ago`
-
-  const hours = Math.round(minutes / 60)
-  if (hours < 24) return `${hours} hr ago`
-
-  const days = Math.round(hours / 24)
-  if (days === 1) return 'Yesterday'
-  if (days < 7) return `${days} days ago`
-
-  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-}
 
 const startOfDay = (date: Date) =>
   new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
@@ -337,7 +243,6 @@ const onKeydown = (e: KeyboardEvent) => {
 onMounted(() => {
   document.addEventListener('keydown', onKeydown)
   loadUpcoming()
-  loadRecent()
 })
 onUnmounted(() => {
   document.removeEventListener('keydown', onKeydown)
@@ -456,72 +361,10 @@ const smallSecondaryBtnCls =
             </p>
           </section>
 
-          <section class="mt-10 border-t border-stone-300/70 pt-8" aria-labelledby="recent-title">
-            <div class="flex items-baseline justify-between gap-x-3">
-              <h2
-                id="recent-title"
-                class="flex items-center gap-x-2 text-sm font-semibold text-gray-900"
-              >
-                <HistoryIcon class="size-4 text-gray-400" aria-hidden="true" />
-                Recent meetings
-              </h2>
-              <span v-if="usingRecentSamples" class="text-xs text-gray-500">Sample</span>
-            </div>
-            <p class="mt-1 text-xs text-gray-500">
-              {{
-                usingRecentSamples
-                  ? 'Sample history. Rooms you join will replace these.'
-                  : 'Rooms you joined on this device.'
-              }}
-            </p>
-
-            <ul class="mt-4 divide-y divide-stone-200 border-y border-stone-200">
-              <li
-                v-for="meeting in shownRecent"
-                :key="meeting.alias"
-                class="flex flex-wrap items-center gap-x-3 gap-y-2 py-3"
-              >
-                <span
-                  class="grid size-9 shrink-0 place-items-center rounded-lg bg-stone-100 text-gray-500"
-                  aria-hidden="true"
-                >
-                  <HistoryIcon class="size-4" />
-                </span>
-                <div class="min-w-0 flex-1">
-                  <h3 class="truncate text-sm font-semibold text-gray-900">
-                    {{ meeting.title }}
-                  </h3>
-                  <p class="mt-0.5 text-xs text-gray-500">
-                    {{ relativeTime(meeting.lastOpenedAt) }}
-                  </p>
-                </div>
-                <div class="ml-auto flex shrink-0 items-center gap-x-1">
-                  <button
-                    type="button"
-                    :class="[smallSecondaryBtnCls, 'gap-x-1.5']"
-                    :aria-label="`Rejoin ${meeting.title}`"
-                    @click="rejoinRecent(meeting)"
-                  >
-                    <RotateCcwIcon class="size-3.5" aria-hidden="true" />
-                    Rejoin
-                  </button>
-                  <button
-                    v-if="!meeting.sample"
-                    type="button"
-                    class="inline-flex min-h-9 items-center rounded-md px-2 text-sm font-medium text-gray-500 transition hover:text-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                    :aria-label="`Remove ${meeting.title} from history`"
-                    @click="removeRecent(meeting)"
-                  >
-                    Remove
-                  </button>
-                </div>
-              </li>
-            </ul>
-
-            <p v-if="recentError" role="alert" class="mt-2 text-sm text-danger">
-              {{ recentError }}
-            </p>
-          </section>
+          <!-- <RecentMeetings
+            :small-secondary-btn-cls="smallSecondaryBtnCls"
+            :user-id="userId"
+          /> -->
         </div>
 
         <aside
@@ -556,7 +399,7 @@ const smallSecondaryBtnCls =
 
             <ul class="mt-4 divide-y divide-stone-200 border-y border-stone-200">
               <li
-                v-for="meeting in shownMeetings"
+                v-for="meeting in upcoming"
                 :key="meeting.id"
                 class="flex items-start gap-x-3 py-3"
               >
@@ -602,7 +445,7 @@ const smallSecondaryBtnCls =
             </p>
           </section>
 
-          <section class="mt-8 border-t border-stone-300/70 pt-8" aria-labelledby="room-title">
+          <section class="mt-8 pt-8" aria-labelledby="room-title">
             <h2
               id="room-title"
               class="flex items-center gap-x-2 text-sm font-semibold text-gray-900"

@@ -2,42 +2,25 @@
 //
 // SPDX-License-Identifier: AGPL-3.0
 
-use std::env;
+use std::{env, sync::Arc};
 
-use rig_core::{
-    completion::CompletionRequest,
-    providers::openai::{OpenAI, OpenAIConfig},
+use graph_flow::{FlowRunner, GraphBuilder, InMemorySessionStorage, Session, SessionStorage, Task};
+use rig_core::providers::openai::OpenAIConfig;
+use uuid::Uuid;
+
+use crate::{
+    AiError,
+    tasks::{generate::GenerateTask, room_context::RoomContext},
 };
 
-use crate::AiError;
-
-const DEFAULT_PREAMBLE: &str = "\
-You are a voice assistant taking part in a live video call. \
-Everything you receive is a raw speech-to-text transcript of what someone just said. \
-It may be a fragment, a partial sentence, or contain noise tags such as [silence] or [footsteps]. \
-Treat it as speech directed at you and respond naturally. \
-Never ask what the input means, never ask clarifying questions about the format, \
-and never mention transcripts, tags, or missing context. \
-If the input is only noise or a meaningless fragment, reply with a very short natural acknowledgement. \
-Your reply is read aloud by a text-to-speech engine that only gets its rhythm and intonation from punctuation, \
-so write the way a person actually talks. \
-Use \"...\" for natural pauses, hesitation, or a trailing thought, for example \"Hmm... let me think.\" \
-Use commas for short breaths, \"!\" for excitement or warmth, and \"?\" for real questions. \
-Vary sentence length and mix short and long sentences. \
-Occasionally start with a light filler such as \"Oh,\" \"Well,\" \"Hmm...\" or \"Ah,\" but do not overdo it. \
-Keep the tone warm, expressive, and conversational, never flat or robotic. \
-Reply in one to three short spoken sentences. \
-Plain text only: no markdown, no lists, no emojis, no asterisks, no bracketed tags or stage directions. \
-Always respond in English.";
-
 pub struct LangCore {
-    client: OpenAI,
-    model: String,
-    preamble: String,
+    storage: Arc<InMemorySessionStorage>,
+    runner: FlowRunner,
+    room_id: Uuid,
 }
 
 impl LangCore {
-    pub fn new() -> Result<Self, AiError> {
+    pub async fn new(room_id: Uuid) -> Result<Self, AiError> {
         let provider = env::var("LLM_PROVIDER").unwrap_or_else(|_| "ollama".to_string());
         let base_url = env::var("LLM_URL")?;
 
@@ -50,26 +33,47 @@ impl LangCore {
             .with_base_url(base_url.trim().trim_end_matches('/'))
             .client();
 
+        let generate = Arc::new(GenerateTask {
+            client: client.clone(),
+        });
+        let generate_id = generate.id();
+
+        let room_ctx = Arc::new(RoomContext);
+        let room_ctx_id = room_ctx.id();
+
+        let graph = Arc::new(
+            GraphBuilder::new("ai_core")
+                .add_task(room_ctx.clone())
+                .add_task(generate.clone())
+                .add_edge(room_ctx_id, generate_id)
+                .build()?,
+        );
+
+        let session_storage = Arc::new(InMemorySessionStorage::new());
+        let flow_runner = FlowRunner::new(graph.clone(), session_storage.clone());
+        let session = Session::new_from_task(room_id.to_string(), generate_id);
+        session_storage.save(session).await?;
+
         Ok(Self {
-            client,
-            model: env::var("LLM_MODEL")?.trim().to_string(),
-            preamble: DEFAULT_PREAMBLE.to_string(),
+            storage: session_storage.clone(),
+            runner: flow_runner,
+            room_id,
         })
     }
 
-    pub async fn call(&self, input: &str) -> Result<String, AiError> {
-        let param = serde_json::json!({ "stream": false });
-        let request = CompletionRequest::new(input)
-            .preamble(self.preamble.clone())
-            .additional_params(param);
+    pub async fn call(&self, input: impl Into<String>) -> Result<String, AiError> {
+        let session = self
+            .storage
+            .get(&self.room_id.to_string())
+            .await?
+            .ok_or_else(|| AiError("session not found".into()))?;
 
-        let res = self
-            .client
-            .chat(&self.model)
-            .call(request)
-            .await
-            .map_err(|e| AiError(e.to_string()))?;
+        session.context.add_user_message(input.into());
+        self.storage.save(session).await?;
 
-        Ok(res.text())
+        let res = self.runner.run(&self.room_id.to_string()).await?;
+
+        res.response
+            .ok_or_else(|| AiError("Llm returned no reply".into()))
     }
 }

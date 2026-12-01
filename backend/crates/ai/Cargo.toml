@@ -21,3 +21,4 @@ graph-flow = { version = "0.8.1", default-features = false }
 rig-core = { version = "0.46.0", features = ["reqwest"] }
 async-trait = { workspace = true }
 sonic-rs = { workspace = true }
+uuid = { workspace = true }

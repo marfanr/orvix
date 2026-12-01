@@ -12,8 +12,8 @@ import sys
 OUT = os.fdopen(os.dup(1), "wb")
 os.dup2(2, 1)
 devnull = os.open(os.devnull, os.O_WRONLY)
-os.dup2(devnull, 2)
-os.close(devnull)
+# os.dup2(devnull, 2)
+# os.close(devnull)
 
 import re
 

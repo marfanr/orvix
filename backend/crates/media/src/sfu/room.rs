@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 
 use crate::assistant::Assistant;
+use crate::peer::data_channel::DataMessage;
 use crate::sfu::room_peer::RoomPeer;
 use crate::sfu::svc::LayerSelector;
 use crate::sfu::track::{Output, PublishedTrack};
@@ -32,6 +33,7 @@ pub struct RoomSfu {
     pub pending_joins: AtomicUsize,
     // for now, there is only one assistant in each room
     pub assistant: ArcSwapOption<Assistant>,
+    pub latest_messages: ArcSwapOption<Vec<DataMessage>>,
 }
 
 pub struct JoinToken(Arc<RoomSfu>);
@@ -201,7 +203,6 @@ impl RoomSfu {
             for (id, peer) in subs {
                 if self.attach(&track, id, &peer).await {
                     renegotiate(&peer).await;
-                    println!("renegotiate");
                 }
             }
         }
@@ -385,6 +386,7 @@ impl From<&models::room::Room> for RoomSfu {
             recording: AtomicBool::new(false),
             pending_joins: AtomicUsize::new(0),
             assistant: ArcSwapOption::empty(),
+            latest_messages: ArcSwapOption::empty(),
         }
     }
 }
@@ -403,6 +405,7 @@ mod tests {
             recording: AtomicBool::new(false),
             pending_joins: AtomicUsize::new(0),
             assistant: ArcSwapOption::empty(),
+            latest_messages: ArcSwapOption::empty(),
         }
     }
 

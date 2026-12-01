@@ -337,7 +337,6 @@ pub fn synthesize(text: &str, voice: &str) -> Results<Vec<Vec<u8>>> {
     let segments = split_segments(&text);
     let trailing = segments.last().and_then(|(_, p)| *p);
 
-    // Fonemisasi per segmen, tanda baca ditempel kembali ke fonem.
     let mut parts: Vec<String> = Vec::with_capacity(segments.len());
     let mut spoken = false;
 
@@ -369,14 +368,10 @@ pub fn synthesize(text: &str, voice: &str) -> Results<Vec<Vec<u8>>> {
     let (mut tokens, dropped) = tokenizer.encode(&phonemes);
     tokens.truncate(MAX_TOKENS);
 
-    println!("text: {text:?}");
-    println!("phonemes: {phonemes}");
-    println!("tokens: {} dropped: {dropped:?}", tokens.len());
-
     let mut pcm = infer(&dir, &tokens, voice)?;
 
     if pcm.is_empty() {
-        return Err("tidak ada audio yang dihasilkan".into());
+        return Err("no audio generated".into());
     }
 
     let (bad, peak, rms) = sanitize(&mut pcm);
