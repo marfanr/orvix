@@ -7,3 +7,10 @@ pub mod ffmpeg;
 pub mod logger;
 pub mod telemetry;
 pub mod utils;
+
+#[derive(sonic_rs::Deserialize, Debug, Clone, Default)]
+pub struct ChatMessage {
+    pub target: String,
+    pub msg: String,
+    pub time: i64,
+}

@@ -11,7 +11,10 @@ use std::{
     time::Duration,
 };
 
-use ai::{core::LangCore, onnx::Results};
+use ai::{
+    core::{LangCore, RoomContext},
+    onnx::Results,
+};
 use arc_swap::ArcSwapOption;
 use axum::extract::ws::Message;
 use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RtpCodecKind};
@@ -36,6 +39,7 @@ pub struct Assistant {
     audio_track: ArcSwapOption<PublishedTrack>,
     conn_id: ArcSwapOption<Uuid>,
     last_mentioned: ArcSwapOption<Instant>,
+    pub latest_messages: Arc<ArcSwapOption<Vec<common::ChatMessage>>>,
 }
 
 #[derive(Default)]
@@ -48,7 +52,14 @@ struct SpeakState {
 impl Assistant {
     pub async fn new(room: Arc<RoomSfu>) -> Results<Arc<Self>> {
         let (in_tx, in_rx) = mpsc::channel::<String>(1024);
-        let lang = Arc::new(LangCore::new(room.id).await?);
+
+        let latest_msg = Arc::new(ArcSwapOption::new(None));
+
+        let ctx = RoomContext {
+            latest_messages: Arc::clone(&latest_msg),
+        };
+        let lang = Arc::new(LangCore::new(room.id, ctx).await?);
+
         let instance = Arc::new(Self {
             in_tx,
             room,
@@ -57,6 +68,7 @@ impl Assistant {
             audio_track: ArcSwapOption::empty(),
             conn_id: ArcSwapOption::empty(),
             last_mentioned: ArcSwapOption::empty(),
+            latest_messages: latest_msg,
         });
 
         instance.spawn(in_rx);
@@ -146,6 +158,21 @@ impl Assistant {
 
     fn is_ai_mentioned(input: String) -> bool {
         input.to_lowercase().contains(&ai::AI_NAME.to_lowercase())
+    }
+
+    pub fn forward_chat(self: &Arc<Self>, msg: common::ChatMessage) {
+        self.latest_messages.rcu(|f| {
+            let mut next = f.as_deref().map(|v| v.clone()).unwrap_or_default();
+
+            next.push(msg.clone());
+
+            if next.len() > 50 {
+                let exc = next.len() - 50;
+                next.drain(0..exc);
+            }
+
+            Some(Arc::new(next))
+        });
     }
 
     async fn join(&self, room: &Arc<RoomSfu>) -> Result<(), Box<dyn Error + Send + Sync>> {

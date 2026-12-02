@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: AGPL-3.0
 
-use crate::assistant::{self, Assistant};
+use crate::assistant::Assistant;
 use crate::peer::constant::{FORWARD_RID, PLI_WINDOW};
 use crate::peer::driver::PeerDriver;
 use rtc::data_channel::RTCDataChannelMessage;
@@ -21,13 +21,6 @@ pub enum ControlMessage {
     CodecChanged { codec: String, mime: String },
     InviteAi,
     StopAi,
-}
-
-#[derive(Deserialize, Debug, Clone, Default)]
-pub struct DataMessage {
-    pub target: String,
-    pub msg: String,
-    pub time: i64,
 }
 
 #[derive(Serialize, Debug)]
@@ -207,7 +200,7 @@ impl PeerDriver {
     }
 
     async fn handle_chat_message(&mut self, conn_id: Uuid, msg: RTCDataChannelMessage) {
-        let json = match sonic_rs::from_slice::<DataMessage>(&msg.data) {
+        let json = match sonic_rs::from_slice::<common::ChatMessage>(&msg.data) {
             Ok(json) => json,
             Err(e) => {
                 error!("conn {conn_id}: message data channel err: {e}");
@@ -216,11 +209,15 @@ impl PeerDriver {
         };
 
         // TODO: save message to room (limited to 50 messages)
-        self.room.latest_messages.rcu(|f| {
-            let mut next = f.as_deref().map(|v| v.clone()).unwrap_or_default();
-            next.push(json.clone());
-            Some(Arc::new(next))
-        });
+        // self.room.latest_messages.rcu(|f| {
+        //     let mut next = f.as_deref().map(|v| v.clone()).unwrap_or_default();
+        //     next.push(json.clone());
+        //     Some(Arc::new(next))
+        // });
+
+        if let Some(ass) = self.room.assistant.load_full() {
+            ass.forward_chat(json.clone());
+        }
 
         let username = self
             .room

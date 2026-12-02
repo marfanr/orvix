@@ -4,6 +4,7 @@
 
 use std::{env, sync::Arc};
 
+use arc_swap::ArcSwapOption;
 use graph_flow::{FlowRunner, GraphBuilder, InMemorySessionStorage, Session, SessionStorage, Task};
 use rig_core::providers::openai::OpenAIConfig;
 use uuid::Uuid;
@@ -14,12 +15,17 @@ pub struct LangCore {
     storage: Arc<InMemorySessionStorage>,
     runner: FlowRunner,
     room_id: Uuid,
+    ctx: RoomContext,
 }
 
-pub struct RoomContext {}
+// this is alternative struct for rerieving data from RoomSfu to avoid a cyclic dependency
+// as it cannot be imported directly from the media crate
+pub struct RoomContext {
+    pub latest_messages: Arc<ArcSwapOption<Vec<common::ChatMessage>>>,
+}
 
 impl LangCore {
-    pub async fn new(room_id: Uuid) -> Result<Self, AiError> {
+    pub async fn new(room_id: Uuid, ctx: RoomContext) -> Result<Self, AiError> {
         let provider = env::var("LLM_PROVIDER").unwrap_or_else(|_| "ollama".to_string());
         let base_url = env::var("LLM_URL")?;
 
@@ -52,6 +58,7 @@ impl LangCore {
             storage: session_storage.clone(),
             runner: flow_runner,
             room_id,
+            ctx,
         })
     }
 
