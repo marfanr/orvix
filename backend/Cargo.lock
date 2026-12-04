@@ -52,6 +52,7 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "bytes",
+ "chrono",
  "common",
  "graph-flow",
  "libc",
@@ -398,6 +399,7 @@ version = "0.1.0"
 dependencies = [
  "ai",
  "api",
+ "chrono",
  "common",
  "dotenvy",
  "jemallocator",

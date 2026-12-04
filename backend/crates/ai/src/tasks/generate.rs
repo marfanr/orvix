@@ -16,8 +16,15 @@ impl Task for GenerateTask {
 
     async fn run(&self, context: Context) -> graph_flow::Result<TaskResult> {
         let input = context.get_chat_history();
+
+        // AI Chat histrory
+        
+        // room chat history
+        // if let Someroom_chat_history = context.get("room_chat_history");
+        
+        
         let last: Vec<String> = input
-            .last_messages(1usize)
+            .last_messages(50usize)
             .map(|f| f.content.to_string())
             .collect();
 
