@@ -130,15 +130,17 @@ impl Assistant {
                     instance
                         .last_mentioned
                         .store(Some(Arc::new(Instant::now())));
+                    tracing::info!("AI is mentioned");
                 }
 
-                if instance
-                    .last_mentioned
-                    .load_full()
-                    .is_none_or(|last_mentioned| last_mentioned.elapsed().as_secs() > 3)
-                {
-                    continue;
-                }
+                // if instance
+                //     .last_mentioned
+                //     .load_full()
+                //     .is_none_or(|last_mentioned| last_mentioned.elapsed().as_secs() > 10)
+                // {
+                //     continue;
+                // }
+
 
                 match timeout(LLM_TIMEOUT, instance.lang.call(input)).await {
                     Ok(Ok(res)) => {

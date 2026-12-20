@@ -52,7 +52,7 @@ impl LangCore {
 
         let graph = Arc::new(
             GraphBuilder::new("ai_core")
-            .add_task(gathering_task.clone())
+                .add_task(gathering_task.clone())
                 .add_task(generate_task.clone())
                 .add_edge(gathering_task_id, generate_task_id)
                 .build()?,
@@ -72,6 +72,7 @@ impl LangCore {
     }
 
     pub async fn call(&self, input: impl Into<String>) -> Result<String, AiError> {
+        tracing::info!("called core");
         let session = self
             .storage
             .get(&self.room_id.to_string())
